@@ -41,6 +41,10 @@ input[type=file] { max-width: 100%; width: 100%; }
 #board { background: #f8fbf5; display: block; width: 100%; min-width: 660px; }
 #board text { fill: var(--ink); font-family: system-ui, sans-serif; pointer-events: none; }
 #board .wire { fill: none; stroke: #4e6c61; stroke-width: 2.2; }
+#board .wire.picked { stroke: #ba5534; stroke-width: 3; }
+#board .wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: crosshair; pointer-events: stroke; }
+#board .wire-hit:hover { stroke: rgba(18, 91, 82, .22); }
+#board.tap-mode { cursor: crosshair; }
 #board .shape { fill: #e6eee0; stroke: #547a68; stroke-width: 1.5; }
 #board .symbol.selected .shape { stroke: var(--clay); stroke-width: 2.5; }
 #board .socket { fill: #fff; stroke: var(--accent); stroke-width: 1.7; cursor: crosshair; }

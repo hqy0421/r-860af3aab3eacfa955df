@@ -2,6 +2,7 @@ import { edit } from '../editor/edit.js';
 import { BOARD, keyOf, nodeKey } from '../model/draft.js';
 import { symbols, variantImpact } from '../model/symbols.js';
 import { drawBoard } from './board.js';
+import { wireHits } from '../topology/geometry.js';
 
 const $ = id => document.getElementById(id);
 const surface = $('board');
@@ -10,6 +11,11 @@ let pageId;
 let revision;
 let selected;
 let pending;
+// 挂接流程：tapMode 时在图上选导线（交叉处可能有多条候选），
+// tapDraft 记住已选定的导线与投影点，再等待选择支路起点引脚。
+let tapMode = false;
+let tapDraft;
+let tapCandidates = [];
 let activeSignal;
 let checked = null;
 let dirty = false;
@@ -102,6 +108,8 @@ function apply(action) {
 }
 
 function selectTerminal(node, pin) {
+  // 挂接模式下，选引脚意味着指定新支路的起点，而不是普通连线。
+  if (tapMode) return chooseBranch(node, pin);
   const end = { node, pin };
   const key = keyOf(pageId, node, pin);
   if (!pending) {
@@ -119,11 +127,98 @@ function selectTerminal(node, pin) {
   [...surface.querySelectorAll('.socket')].find(dot => dot.dataset.key === key)?.focus();
 }
 
+function nodeMap() {
+  return new Map(currentPage().nodes.map(node => [node.id, node]));
+}
+
+function startTap() {
+  tapMode = true;
+  tapDraft = undefined;
+  tapCandidates = [];
+  pending = undefined;
+  renderBoard();
+  renderInspector();
+}
+
+function exitTap() {
+  tapMode = false;
+  tapDraft = undefined;
+  tapCandidates = [];
+  renderBoard();
+  renderInspector();
+}
+
+// 在图纸空白处点按：几何命中该处所有导线，交叉点会给出多条候选。
+function handleSurfaceTap(point) {
+  const hits = wireHits(currentPage(), nodeMap(), point);
+  if (!hits.length) {
+    note('这里没有可挂接的导线，请点在导线中段。', true);
+    return;
+  }
+  if (hits.length === 1) return pickWire(hits[0]);
+  tapCandidates = hits;
+  tapDraft = undefined;
+  note('交叉处有多条导线，请在高亮导线中点选要挂接的那一条。');
+  renderBoard();
+}
+
+function pickWire(hit) {
+  tapCandidates = [hit];
+  tapDraft = {
+    wireId: hit.wire.id,
+    point: hit.point,
+    branch: undefined,
+  };
+  note('已选定导线，接点将落在投影点。现在选择支路起点的引脚。');
+  renderBoard();
+}
+
+function chooseBranch(node, pin) {
+  if (!tapDraft) {
+    note('请先在图上点选要挂接的导线。', true);
+    return;
+  }
+  const key = keyOf(pageId, node, pin);
+  tapDraft.branch = { node, pin };
+  const chosen = tapDraft;
+  tapMode = false;
+  tapCandidates = [];
+  tapDraft = undefined;
+  const action = {
+    type: 'tap-wire',
+    page: pageId,
+    wireId: chosen.wireId,
+    point: chosen.point,
+    branch: chosen.branch,
+    junction: { id: freshId(), label: '接点 ' + key.split('/').at(-1) },
+    segmentIds: { a: freshId(), b: freshId() },
+    branchId: freshId(),
+  };
+  const ok = apply(action);
+  if (!ok) {
+    // 失败时恢复到挂接选择状态，原线与支路均未落盘，无半段残留。
+    tapMode = true;
+    tapDraft = chosen;
+    tapCandidates = [{ wire: { id: chosen.wireId }, point: chosen.point }];
+  }
+  renderBoard();
+  [...surface.querySelectorAll('.socket')].find(dot => dot.dataset.key === key)?.focus();
+}
+
 function renderBoard() {
   const signal = checked?.signals.find(row => row.id === activeSignal);
   drawBoard(surface, currentPage(), {
     selected, pending: pending?.key, active: new Set(signal?.members.map(member => member.key)),
+    tapMode,
+    candidates: tapCandidates.map(hit => hit.wire.id),
+    pendingWireId: tapDraft?.wireId,
+    onSurfaceTap: handleSurfaceTap,
+    onWirePick: id => {
+      const hit = tapCandidates.find(item => item.wire.id === id);
+      if (hit) pickWire(hit);
+    },
     onNode: id => {
+      if (tapMode) return;
       selected = id;
       renderBoard();
       renderInspector();
@@ -132,12 +227,20 @@ function renderBoard() {
     onTerminal: selectTerminal,
   });
   const selection = $('selection');
-  if (pending) {
+  if (tapMode) {
+    const text = tapDraft
+      ? '已选定导线（橙色），请选择一个引脚作为新支路的起点。 '
+      : tapCandidates.length > 1
+        ? '交叉处有 ' + tapCandidates.length + ' 条候选导线，请点选要挂接的那一条。 '
+        : '挂接模式：请在导线中段（交叉处）点按，选择要挂接的导线。 ';
+    selection.replaceChildren(text, button('退出挂接', exitTap));
+  } else if (pending) {
     const node = currentPage().nodes.find(node => node.id === pending.end.node);
     selection.replaceChildren('已选择 ' + node.label + '/' + pending.end.pin + '，请选另一端。 ',
       button('取消连线', () => { pending = undefined; renderBoard(); }));
   } else {
-    selection.textContent = '选择两端以连线。相交的线只有共用端点才相连。';
+    selection.replaceChildren('选择两端以连线。相交的线只有共用端点才相连。 ',
+      button('在导线上挂接支路', startTap));
   }
 }
 
@@ -243,6 +346,9 @@ function locate(key) {
   pageId = page;
   selected = node;
   pending = undefined;
+  tapMode = false;
+  tapDraft = undefined;
+  tapCandidates = [];
   render();
   [...surface.querySelectorAll('.socket')].find(dot => dot.dataset.key === key)?.focus();
 }
@@ -301,6 +407,9 @@ async function open() {
     if (!draft.pages.some(page => page.id === pageId)) pageId = draft.pages[0].id;
     selected = undefined;
     pending = undefined;
+    tapMode = false;
+    tapDraft = undefined;
+    tapCandidates = [];
     checked = null;
     dirty = false;
     $('readback').replaceChildren();
@@ -344,6 +453,9 @@ $('pages').addEventListener('change', event => {
   pageId = event.target.value;
   pending = undefined;
   selected = undefined;
+  tapMode = false;
+  tapDraft = undefined;
+  tapCandidates = [];
   render();
 });
 $('signals').addEventListener('change', event => {
